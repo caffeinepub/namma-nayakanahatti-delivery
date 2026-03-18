@@ -1,7 +1,20 @@
+import { useState } from "react";
 import { useInternetIdentity } from "../hooks/useInternetIdentity";
+
+const APK_DOWNLOAD_URL = "/namma-nayakanahatti-delivery.apk";
 
 export default function LandingPage() {
   const { login } = useInternetIdentity();
+  const [showInstallTip, setShowInstallTip] = useState(false);
+
+  function handleDownloadApk() {
+    const link = document.createElement("a");
+    link.href = APK_DOWNLOAD_URL;
+    link.download = "NammaNayakanahatti.apk";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-orange-50 to-amber-50 flex flex-col">
@@ -35,6 +48,46 @@ export default function LandingPage() {
               </span>
             </div>
           ))}
+        </div>
+
+        {/* Download APK Section */}
+        <div className="w-full max-w-xs mb-4">
+          <button
+            type="button"
+            onClick={handleDownloadApk}
+            className="w-full bg-green-600 hover:bg-green-700 text-white font-semibold py-3 rounded-2xl text-base transition-colors shadow-md flex items-center justify-center gap-2"
+          >
+            <span>📥</span>
+            Download Android App (APK)
+          </button>
+          <p className="text-xs text-gray-400 mt-1">
+            Android 6.0+ required &middot; Enable "Install from unknown sources"
+          </p>
+        </div>
+
+        {/* PWA Install tip */}
+        <div className="w-full max-w-xs mb-6">
+          <button
+            type="button"
+            onClick={() => setShowInstallTip((v) => !v)}
+            className="w-full border border-orange-300 text-orange-600 hover:bg-orange-50 font-medium py-2.5 rounded-2xl text-sm transition-colors flex items-center justify-center gap-2"
+          >
+            <span>📲</span>
+            Install as App on Phone
+          </button>
+          {showInstallTip && (
+            <div className="mt-2 bg-white rounded-xl p-3 text-left text-xs text-gray-600 border border-orange-100 shadow-sm space-y-1">
+              <p className="font-semibold text-gray-700">How to install:</p>
+              <p>
+                📱 <strong>Android (Chrome):</strong> Tap the 3-dot menu → "Add
+                to Home screen"
+              </p>
+              <p>
+                🍎 <strong>iPhone (Safari):</strong> Tap the Share icon → "Add
+                to Home Screen"
+              </p>
+            </div>
+          )}
         </div>
 
         <button
