@@ -123,8 +123,10 @@ actor {
   let carts = Map.empty<Principal, List.List<CartItem>>();
 
   public query ({ caller }) func getCallerUserProfile() : async ?UserProfile {
-    if (not (AccessControl.hasPermission(accessControlState, caller, #user))) {
-      Runtime.trap("Unauthorized: Only users can access profiles");
+    // Return null if user not registered (instead of trapping)
+    switch (accessControlState.userRoles.get(caller)) {
+      case (null) { return null };
+      case (?_) {};
     };
     userProfiles.get(caller);
   };
@@ -143,21 +145,35 @@ actor {
     userProfiles.add(caller, profile);
   };
 
+  // Registration is open to everyone - no pre-existing auth required.
+  // The first person to register becomes the Admin automatically.
+  // Subsequent users can register as customer (#user) or delivery agent (#guest).
   public shared ({ caller }) func registerUser(name : Text, phone : Text, email : Text, address : Text, role : ?AccessControl.UserRole, vehicleType : ?Text) : async () {
-    if (not (AccessControl.hasPermission(accessControlState, caller, #user))) {
-      Runtime.trap("Unauthorized: Only users can register");
+    if (caller.isAnonymous()) {
+      Runtime.trap("Anonymous users cannot register");
     };
 
-    // Only admins can assign roles other than default user role
-    let assignedRole = switch (role) {
-      case (?r) {
-        if (not AccessControl.isAdmin(accessControlState, caller)) {
-          Runtime.trap("Unauthorized: Only admins can assign roles");
+    // First-ever registration becomes admin
+    let assignedRole : AccessControl.UserRole = if (not accessControlState.adminAssigned) {
+      accessControlState.adminAssigned := true;
+      #admin;
+    } else {
+      // Existing admins can assign any role; others get user/guest only
+      switch (role) {
+        case (?#admin) {
+          if (not AccessControl.isAdmin(accessControlState, caller)) {
+            #user; // silently downgrade to user
+          } else {
+            #admin;
+          };
         };
-        ?r;
+        case (?r) { r };
+        case (null) { #user };
       };
-      case (null) { ?#user };
     };
+
+    // Register in access control
+    accessControlState.userRoles.add(caller, assignedRole);
 
     let user : User = {
       id = caller;
@@ -165,14 +181,13 @@ actor {
       phone;
       email;
       address;
-      role = assignedRole;
+      role = ?assignedRole;
       vehicleType;
       isAvailable = true;
       earnings = 0.0;
     };
     users.add(caller, user);
 
-    // Also save to userProfiles
     let profile : UserProfile = {
       name;
       phone;
@@ -265,7 +280,6 @@ actor {
           };
           orderItems.add(orderItem);
 
-          // Update stock
           let updatedProduct : Product = {
             id = product.id;
             name = product.name;
@@ -299,7 +313,6 @@ actor {
     nextOrderId - 1;
   };
 
-  // Support ticket submission - authenticated users only
   public shared ({ caller }) func submitSupportTicket(subject : Text, description : Text, orderId : ?Nat) : async Nat {
     if (not (AccessControl.hasPermission(accessControlState, caller, #user))) {
       Runtime.trap("Unauthorized: Only users can submit support tickets");
@@ -320,7 +333,6 @@ actor {
     nextTicketId - 1;
   };
 
-  // Query functions with proper authorization
   public query ({ caller }) func getUser(userId : Principal) : async User {
     if (caller != userId and not AccessControl.isAdmin(accessControlState, caller)) {
       Runtime.trap("Unauthorized: Can only view your own user data");
@@ -332,8 +344,14 @@ actor {
     };
   };
 
+  public query ({ caller }) func getAllUsers() : async [User] {
+    if (not AccessControl.isAdmin(accessControlState, caller)) {
+      Runtime.trap("Unauthorized: Only admins can view all users");
+    };
+    users.values().toArray();
+  };
+
   public query ({ caller }) func getProduct(productId : Nat) : async Product {
-    // Products are public information
     switch (products.get(productId)) {
       case (null) { Runtime.trap("Product not found") };
       case (?product) { product };
@@ -344,7 +362,6 @@ actor {
     switch (orders.get(orderId)) {
       case (null) { Runtime.trap("Order not found") };
       case (?order) {
-        // Only order owner, assigned agent, or admin can view
         let isOwner = caller == order.customerId;
         let isAssignedAgent = switch (order.assignedAgent) {
           case (?agentId) { caller == agentId };
@@ -365,7 +382,6 @@ actor {
     switch (supportTickets.get(ticketId)) {
       case (null) { Runtime.trap("Ticket not found") };
       case (?ticket) {
-        // Only ticket owner or admin can view
         if (caller != ticket.customerId and not AccessControl.isAdmin(accessControlState, caller)) {
           Runtime.trap("Unauthorized: Can only view your own tickets");
         };
@@ -375,7 +391,6 @@ actor {
   };
 
   public query ({ caller }) func getAllProducts() : async [Product] {
-    // Products are public information
     products.values().toArray();
   };
 
@@ -440,7 +455,6 @@ actor {
     myTickets.toArray();
   };
 
-  // Stock management - admin only
   public shared ({ caller }) func updateProductStock(productId : Nat, quantity : Nat) : async () {
     if (not (AccessControl.hasPermission(accessControlState, caller, #admin))) {
       Runtime.trap("Unauthorized: Only admins can update stock");
@@ -464,7 +478,6 @@ actor {
     };
   };
 
-  // Order status updates - agents can update their assigned orders
   public shared ({ caller }) func updateOrderStatus(orderId : Nat, status : OrderStatus) : async () {
     if (not (AccessControl.hasPermission(accessControlState, caller, #user))) {
       Runtime.trap("Unauthorized: Only users can update orders");
@@ -473,7 +486,6 @@ actor {
     switch (orders.get(orderId)) {
       case (null) { Runtime.trap("Order not found") };
       case (?order) {
-        // Admin can update any order, agents can only update their assigned orders
         let isAdmin = AccessControl.isAdmin(accessControlState, caller);
         let isAssignedAgent = switch (order.assignedAgent) {
           case (?agentId) { caller == agentId };
@@ -498,7 +510,6 @@ actor {
         };
         orders.add(orderId, updatedOrder);
 
-        // Update agent earnings if order is delivered
         switch (status) {
           case (#delivered) {
             switch (order.assignedAgent) {
@@ -514,7 +525,7 @@ actor {
                       role = agent.role;
                       vehicleType = agent.vehicleType;
                       isAvailable = agent.isAvailable;
-                      earnings = agent.earnings + order.totalAmount * 0.1; // 10% commission
+                      earnings = agent.earnings + order.totalAmount * 0.1;
                     };
                     users.add(agentId, updatedAgent);
                   };
@@ -530,7 +541,6 @@ actor {
     };
   };
 
-  // Agent assignment - admin only
   public shared ({ caller }) func assignAgentToOrder(orderId : Nat, agentId : Principal) : async () {
     if (not (AccessControl.hasPermission(accessControlState, caller, #admin))) {
       Runtime.trap("Unauthorized: Only admins can assign agents");
@@ -539,7 +549,6 @@ actor {
     switch (orders.get(orderId)) {
       case (null) { Runtime.trap("Order not found") };
       case (?order) {
-        // Verify agent exists
         switch (users.get(agentId)) {
           case (null) { Runtime.trap("Agent not found") };
           case (?agent) {
@@ -566,13 +575,11 @@ actor {
     };
   };
 
-  // Agent availability - agents can update their own availability, admins can update any
   public shared ({ caller }) func updateAgentAvailability(agentId : Principal, isAvailable : Bool) : async () {
     if (not (AccessControl.hasPermission(accessControlState, caller, #user))) {
       Runtime.trap("Unauthorized: Only users can update availability");
     };
 
-    // Can only update own availability unless admin
     if (caller != agentId and not AccessControl.isAdmin(accessControlState, caller)) {
       Runtime.trap("Unauthorized: Can only update your own availability");
     };
@@ -596,7 +603,6 @@ actor {
     };
   };
 
-  // Ticket resolution - admin only
   public shared ({ caller }) func updateTicketStatus(ticketId : Nat, status : TicketStatus) : async () {
     if (not (AccessControl.hasPermission(accessControlState, caller, #admin))) {
       Runtime.trap("Unauthorized: Only admins can update ticket status");
@@ -620,7 +626,6 @@ actor {
     };
   };
 
-  // Analytics - admin only
   public query ({ caller }) func getAnalytics() : async {
     totalOrders : Nat;
     totalRevenue : Float;
@@ -669,7 +674,6 @@ actor {
     deliveriesCompleted : Nat;
     totalEarnings : Float;
   } {
-    // Agents can view their own stats, admins can view any
     if (caller != agentId and not AccessControl.isAdmin(accessControlState, caller)) {
       Runtime.trap("Unauthorized: Can only view your own stats");
     };

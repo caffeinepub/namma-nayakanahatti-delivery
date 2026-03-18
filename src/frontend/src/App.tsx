@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { UserRole } from "./backend";
 import { useActor } from "./hooks/useActor";
 import { useInternetIdentity } from "./hooks/useInternetIdentity";
@@ -23,6 +23,23 @@ export default function App() {
   >("loading");
   const [cart, setCart] = useState<CartItem[]>([]);
 
+  const checkUserState = useCallback(async () => {
+    if (!actor || !identity) return;
+    try {
+      const profile = await actor.getCallerUserProfile();
+      if (!profile) {
+        setAppState("register");
+        return;
+      }
+      const role = await actor.getCallerUserRole();
+      if (role === UserRole.admin) setAppState("admin");
+      else if (role === UserRole.guest) setAppState("agent");
+      else setAppState("customer");
+    } catch {
+      setAppState("register");
+    }
+  }, [actor, identity]);
+
   useEffect(() => {
     if (loginStatus === "initializing" || isFetching) {
       setAppState("loading");
@@ -34,22 +51,8 @@ export default function App() {
     }
     if (!actor) return;
 
-    (async () => {
-      try {
-        const profile = await actor.getCallerUserProfile();
-        if (!profile) {
-          setAppState("register");
-          return;
-        }
-        const role = await actor.getCallerUserRole();
-        if (role === UserRole.admin) setAppState("admin");
-        else if (role === UserRole.guest) setAppState("agent");
-        else setAppState("customer");
-      } catch {
-        setAppState("register");
-      }
-    })();
-  }, [identity, actor, loginStatus, isFetching]);
+    checkUserState();
+  }, [identity, actor, loginStatus, isFetching, checkUserState]);
 
   if (appState === "loading") {
     return (
@@ -66,10 +69,9 @@ export default function App() {
   if (appState === "register")
     return (
       <RegisterPage
-        onComplete={(role) => {
-          if (role === "admin") setAppState("admin");
-          else if (role === "agent") setAppState("agent");
-          else setAppState("customer");
+        onComplete={() => {
+          // Re-check actual role from backend (first user may have gotten admin)
+          checkUserState();
         }}
       />
     );
